@@ -29,6 +29,8 @@ DNS-over-HTTPS (DoH) resolver.
 2. Select a resolver and click **Lookup & Validate**.
 3. Review the overall result and individual checks.
 
+The checker rejects DNS responses whose question does not match the lookup.
+
 If you have a message's DKIM-Signature header, choose **DKIM-Signature**,
 paste that one header field, and click **Extract & Lookup**. Folded header
 lines are accepted. The checker uses its signing domain (`d=`) and selector

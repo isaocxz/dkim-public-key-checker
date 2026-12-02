@@ -88,11 +88,11 @@ function readName(bytes, offset) {
 
     current++;
     requireBytes(bytes, current, length, "The DNS label is truncated.");
-    labels.push(new TextDecoder().decode(bytes.slice(current, current + length)));
+    labels.push(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.slice(current, current + length)));
     current += length;
   }
 
-  return { name: labels.join("."), next };
+  return { name: labels.join("."), labels, next };
 }
 
 function readHeader(buffer, expectedId) {
@@ -115,16 +115,29 @@ function readHeader(buffer, expectedId) {
   };
 }
 
-function skipQuestions(bytes, offset, questionCount) {
-  let current = offset;
-
-  for (let index = 0; index < questionCount; index++) {
-    const name = readName(bytes, current);
-    requireBytes(bytes, name.next, 4, "The DNS question is truncated.");
-    current = name.next + 4;
+function validateResponseQuestion(header, expectedName, expectedType) {
+  const { bytes, view, flags, questionCount } = header;
+  if ((flags & 0x8000) === 0 || (flags & 0x7800) !== 0) {
+    throw new Error("Expected a standard DNS response.");
+  }
+  if (questionCount !== 1) {
+    throw new Error("The DNS response must contain exactly one question.");
   }
 
-  return current;
+  const question = readName(bytes, DNS_HEADER_LENGTH);
+  requireBytes(bytes, question.next, 4, "The DNS question is truncated.");
+  const expectedLabels = expectedName.split(".");
+  // Compare labels separately and fold only ASCII letters.
+  const nameMatches = question.labels.length === expectedLabels.length
+    && question.labels.every((label, index) =>
+      label.replace(/[A-Z]/g, letter => letter.toLowerCase()) === expectedLabels[index].toLowerCase()
+    );
+  if (!nameMatches || view.getUint16(question.next) !== expectedType
+      || view.getUint16(question.next + 2) !== 1) {
+    throw new Error("The DNS response question does not match the original query.");
+  }
+
+  return question.next + 4;
 }
 
 function readResourceRecordHeader(bytes, view, offset) {
@@ -143,8 +156,10 @@ function readResourceRecordHeader(bytes, view, offset) {
 }
 
 /* Parse IN/TXT and IN/CNAME records from the Answer section. */
-export function parseDnsTxtMessage(buffer, expectedId) {
-  const { bytes, view, flags, questionCount, answerCount } = readHeader(buffer, expectedId);
+export function parseDnsTxtMessage(buffer, expectedId, expectedName) {
+  const header = readHeader(buffer, expectedId);
+  const { bytes, view, flags, answerCount } = header;
+  let offset = validateResponseQuestion(header, expectedName, 16);
   const rcode = flags & 0xF;
   if (rcode !== 0) {
     const error = new Error(`DNS RCODE ${rcode}`);
@@ -152,7 +167,6 @@ export function parseDnsTxtMessage(buffer, expectedId) {
     throw error;
   }
 
-  let offset = skipQuestions(bytes, DNS_HEADER_LENGTH, questionCount);
   const answers = [];
   const cnames = [];
 
@@ -203,12 +217,12 @@ export function parseDnsTxtMessage(buffer, expectedId) {
 }
 
 /* Parse the first IN/SOA record from the Answer section. */
-export function parseDnsSoaMessage(buffer, expectedId) {
-  const { bytes, view, flags, questionCount, answerCount } = readHeader(buffer, expectedId);
+export function parseDnsSoaMessage(buffer, expectedId, expectedName) {
+  const header = readHeader(buffer, expectedId);
+  const { bytes, view, flags, answerCount } = header;
+  let offset = validateResponseQuestion(header, expectedName, 6);
   const rcode = flags & 0xF;
   if (rcode !== 0 && rcode !== 3) return null;
-
-  let offset = skipQuestions(bytes, DNS_HEADER_LENGTH, questionCount);
 
   for (let index = 0; index < answerCount; index++) {
     const rr = readResourceRecordHeader(bytes, view, offset);

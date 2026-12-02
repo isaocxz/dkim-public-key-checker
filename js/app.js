@@ -526,7 +526,7 @@ async function findNearestSoa(resolver, fqdn) {
     const candidate=labels.slice(i).join(".");
     try {
       const {ab,id}=await dohWireQuery(resolver.endpoint,candidate,6);
-      const soa=parseDnsSoaMessage(ab,id);
+      const soa=parseDnsSoaMessage(ab,id,candidate);
       if(soa) return soa;
     } catch (_) {
       // SOA is auxiliary information; continue toward the parent zone.
@@ -620,7 +620,7 @@ async function runDnsLookup(rawName) {
 
   try {
     const {ab,id}=await dohWireQuery(resolver.endpoint,name,16);
-    const parsed=parseDnsTxtMessage(ab,id);
+    const parsed=parseDnsTxtMessage(ab,id,name);
 
     // This implementation processes the CNAME chain and final TXT RRset when
     // both are included in the same resolver response. Avoiding a follow-up

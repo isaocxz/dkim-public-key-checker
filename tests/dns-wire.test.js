@@ -116,7 +116,7 @@ describe("TXT and CNAME response parsing", () => {
       flags: 0x81A0, // QR, RD, RA, and AD
       name: requestedName,
       answers: [first, second]
-    }), 0x1234);
+    }), 0x1234, requestedName);
 
     expect(parsed.ad).toBe(true);
     expect(parsed.answers).toEqual([
@@ -142,7 +142,7 @@ describe("TXT and CNAME response parsing", () => {
     const parsed = parseDnsTxtMessage(message({
       name: requestedName,
       answers: [txt]
-    }), 0x1234);
+    }), 0x1234, requestedName);
 
     expect(parsed.answers[0].chunks).toEqual([""]);
     expect(parsed.answers[0].logical).toBe("");
@@ -152,7 +152,7 @@ describe("TXT and CNAME response parsing", () => {
     const txt = resourceRecord(ownerPointer, 16, 300, []);
     const response = message({ name: requestedName, answers: [txt] });
 
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The TXT RDATA must contain at least one character-string.");
   });
 
@@ -163,7 +163,7 @@ describe("TXT and CNAME response parsing", () => {
     const parsed = parseDnsTxtMessage(message({
       name: requestedName,
       answers: [cname, txt]
-    }), 0x1234);
+    }), 0x1234, requestedName);
 
     expect(parsed.cnames).toEqual([
       { owner: requestedName, target, ttl: 600 }
@@ -175,7 +175,7 @@ describe("TXT and CNAME response parsing", () => {
     const response = message({ flags: 0x8182, name: requestedName });
 
     try {
-      parseDnsTxtMessage(response, 0x1234);
+      parseDnsTxtMessage(response, 0x1234, requestedName);
       throw new Error("Expected parsing to fail.");
     } catch (error) {
       expect(error.dnsRcode).toBe(2);
@@ -198,7 +198,7 @@ describe("SOA response parsing", () => {
     const soa = resourceRecord([0xC0, 0x0C], 6, 900, rdata);
     const response = message({ name: zone, type: 6, answers: [soa] });
 
-    expect(parseDnsSoaMessage(response, 0x1234)).toEqual({
+    expect(parseDnsSoaMessage(response, 0x1234, zone)).toEqual({
       zone,
       mname: "ns1.example.com",
       serial: 2026081601,
@@ -210,7 +210,43 @@ describe("SOA response parsing", () => {
 
   test("returns null when no SOA answer is present", () => {
     const response = message({ name: "example.com", type: 6 });
-    expect(parseDnsSoaMessage(response, 0x1234)).toBeNull();
+    expect(parseDnsSoaMessage(response, 0x1234, "example.com")).toBeNull();
+  });
+});
+
+describe("DNS response question validation", () => {
+  const name = "selector._domainkey.example.com";
+
+  test.each([
+    ["QR flag", { flags: 0x0180 }, "standard DNS response"],
+    ["OPCODE", { flags: 0x8980 }, "standard DNS response"],
+    ["QNAME", { name: "other._domainkey.example.com" }, "does not match"],
+    ["QTYPE", { type: 6 }, "does not match"]
+  ])("rejects a mismatched %s", (_, overrides, error) => {
+    const response = message({ name, ...overrides });
+    expect(() => parseDnsTxtMessage(response, 0x1234, name)).toThrow(error);
+  });
+
+  test("rejects an unexpected question count", () => {
+    const response = message({ name });
+    new DataView(response).setUint16(4, 0);
+    expect(() => parseDnsTxtMessage(response, 0x1234, name)).toThrow("exactly one question");
+  });
+
+  test("rejects a mismatched QCLASS", () => {
+    const response = message({ name });
+    new DataView(response).setUint16(12 + dnsName(name).length + 2, 3);
+    expect(() => parseDnsTxtMessage(response, 0x1234, name)).toThrow("does not match");
+  });
+
+  test("accepts a QNAME with different ASCII letter case", () => {
+    const response = message({ name: name.toUpperCase() });
+    expect(parseDnsTxtMessage(response, 0x1234, name).answers).toEqual([]);
+  });
+
+  test("checks the SOA question even when the response carries an error", () => {
+    const response = message({ name, type: 16, flags: 0x8182 });
+    expect(() => parseDnsSoaMessage(response, 0x1234, name)).toThrow("does not match");
   });
 });
 
@@ -219,13 +255,13 @@ describe("malformed DNS responses", () => {
   const ownerPointer = [0xC0, 0x0C];
 
   test("rejects a response shorter than the DNS header", () => {
-    expect(() => parseDnsTxtMessage(new Uint8Array(11).buffer, 1))
+    expect(() => parseDnsTxtMessage(new Uint8Array(11).buffer, 1, requestedName))
       .toThrow("The DNS response is too short.");
   });
 
   test("rejects a transaction ID mismatch", () => {
     const response = message({ name: requestedName });
-    expect(() => parseDnsTxtMessage(response, 0x9999))
+    expect(() => parseDnsTxtMessage(response, 0x9999, requestedName))
       .toThrow("The DNS transaction ID does not match.");
   });
 
@@ -235,7 +271,7 @@ describe("malformed DNS responses", () => {
       ...dnsName(requestedName),
       0, 16 // Missing QCLASS
     ]).buffer;
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The DNS question is truncated.");
   });
 
@@ -246,7 +282,7 @@ describe("malformed DNS responses", () => {
       ...ownerPointer,
       0, 16
     ]).buffer;
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The DNS resource record header is truncated.");
   });
 
@@ -260,14 +296,14 @@ describe("malformed DNS responses", () => {
       1, 65
     ];
     const response = message({ name: requestedName, answers: [incompleteRecord] });
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The DNS RDATA length is invalid.");
   });
 
   test("rejects an invalid TXT character-string length", () => {
     const txt = resourceRecord(ownerPointer, 16, 300, [5, 65, 66]);
     const response = message({ name: requestedName, answers: [txt] });
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The TXT character-string length is invalid.");
   });
 
@@ -277,34 +313,34 @@ describe("malformed DNS responses", () => {
       0
     ]);
     const response = message({ name: requestedName, answers: [cname] });
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The CNAME RDATA length is invalid.");
   });
 
   test("rejects a truncated compression pointer", () => {
     const response = new Uint8Array([
-      ...dnsHeader({ questions: 0, answers: 1 }),
+      ...dnsHeader({ answers: 1 }),
       0xC0
     ]).buffer;
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The DNS compression pointer is truncated.");
   });
 
   test("rejects a compression pointer outside the message", () => {
     const response = new Uint8Array([
-      ...dnsHeader({ questions: 0, answers: 1 }),
+      ...dnsHeader({ answers: 1 }),
       0xC0, 0xFF
     ]).buffer;
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The DNS compression pointer is invalid.");
   });
 
   test("rejects a compression pointer loop", () => {
     const response = new Uint8Array([
-      ...dnsHeader({ questions: 0, answers: 1 }),
+      ...dnsHeader({ answers: 1 }),
       0xC0, 0x0C
     ]).buffer;
-    expect(() => parseDnsTxtMessage(response, 0x1234))
+    expect(() => parseDnsTxtMessage(response, 0x1234, requestedName))
       .toThrow("The DNS name contains a compression loop.");
   });
 
@@ -315,7 +351,7 @@ describe("malformed DNS responses", () => {
       ...uint32(1)
     ]);
     const response = message({ name: requestedName, type: 6, answers: [soa] });
-    expect(() => parseDnsSoaMessage(response, 0x1234))
+    expect(() => parseDnsSoaMessage(response, 0x1234, requestedName))
       .toThrow("The SOA RDATA is incomplete.");
   });
 });
