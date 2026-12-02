@@ -30,6 +30,8 @@ DNS-over-HTTPS (DoH) resolver.
 3. Review the overall result and individual checks.
 
 The checker rejects DNS responses whose question does not match the lookup.
+Only one check can run at a time. You can switch tabs while a check is running,
+but cannot start another check until it finishes.
 
 If you have a message's DKIM-Signature header, choose **DKIM-Signature**,
 paste that one header field, and click **Extract & Lookup**. Folded header

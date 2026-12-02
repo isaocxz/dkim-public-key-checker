@@ -29,18 +29,30 @@ import { dohWireQuery } from "./doh-transport.js";
 const $ = id => document.getElementById(id);
 
 const RECORD_VALUE_SOURCE = "Record Value";
-let dnsLookupInProgress = false;
+let activeCheck = null;
 
-function setDnsLookupInProgress(inProgress) {
-  dnsLookupInProgress = inProgress;
+// Both checks write to the same result view, so only one may run at a time.
+function setActiveCheck(check) {
+  activeCheck = check;
+  const inProgress = check !== null;
+  const lookingUp = check === "dns";
   $("fqdn").disabled = inProgress;
   $("resolver").disabled = inProgress;
   $("customDohEndpoint").disabled = inProgress || $("resolver").value !== "custom";
   $("dnsCheck").disabled = inProgress;
-  $("dnsCheck").textContent = inProgress ? "Looking up..." : "Lookup & Validate";
+  $("dnsCheck").textContent = lookingUp ? "Looking up..." : "Lookup & Validate";
   $("signatureInput").disabled = inProgress;
   $("signatureCheck").disabled = inProgress;
-  $("signatureCheck").textContent = inProgress ? "Looking up..." : "Extract & Lookup";
+  $("signatureCheck").textContent = lookingUp ? "Looking up..." : "Extract & Lookup";
+  $("txtCheck").disabled = inProgress;
+  let recordButtonText = "Validate";
+  if (lookingUp) {
+    recordButtonText = "Waiting for DNS lookup...";
+  } else if (inProgress) {
+    recordButtonText = "Validating...";
+  }
+  $("txtCheck").textContent = recordButtonText;
+  $("txtMode").setAttribute("aria-busy", String(inProgress));
   $("dnsMode").setAttribute("aria-busy", String(inProgress));
   $("signatureMode").setAttribute("aria-busy", String(inProgress));
 }
@@ -554,7 +566,7 @@ const RESOLVERS = {
 function updateCustomDohVisibility() {
   const customSelected = $("resolver").value === "custom";
   $("customDohField").classList.toggle("hidden", !customSelected);
-  $("customDohEndpoint").disabled = !customSelected || dnsLookupInProgress;
+  $("customDohEndpoint").disabled = !customSelected || activeCheck !== null;
 }
 
 function getSelectedResolver() {
@@ -592,7 +604,7 @@ function updateUrlFqdn(name) {
 }
 
 async function runDnsLookup(rawName) {
-  if (dnsLookupInProgress) return;
+  if (activeCheck !== null) return;
   hideOutput();
 
   const fqdn = validateDkimFqdn(rawName);
@@ -615,10 +627,9 @@ async function runDnsLookup(rawName) {
     return;
   }
 
-  setDnsLookupInProgress(true);
-  updateUrlFqdn(name);
-
+  setActiveCheck("dns");
   try {
+    updateUrlFqdn(name);
     const {ab,id}=await dohWireQuery(resolver.endpoint,name,16);
     const parsed=parseDnsTxtMessage(ab,id,name);
 
@@ -655,17 +666,20 @@ async function runDnsLookup(rawName) {
     // DNS acquisition/response failures belong to the validation flow.
     renderDnsLookupFailure(name,resolver,dnsFailureDetail(e));
   } finally {
-    setDnsLookupInProgress(false);
+    setActiveCheck(null);
   }
 }
 
 function dnsLookup() {
+  if (activeCheck !== null) return;
   $("signatureSource").classList.add("hidden");
   return runDnsLookup($("fqdn").value);
 }
 
 async function validateRecordValue() {
+  if (activeCheck !== null) return;
   hideOutput();
+  setActiveCheck("record");
   try {
     const parsed = parseTxtRecordValue($("txtInput").value);
     await analyze(parsed.logical, {
@@ -675,10 +689,13 @@ async function validateRecordValue() {
     });
   } catch (error) {
     showError("Invalid", error);
+  } finally {
+    setActiveCheck(null);
   }
 }
 
 function signatureLookup() {
+  if (activeCheck !== null) return;
   hideOutput();
   const target = extractDkimLookupTarget($("signatureInput").value);
   if (!target.ok) {
